@@ -13,6 +13,7 @@ This hook needs `0x1080` in those bits, from claiming:
 
 ```bash
 export PRIVATE_KEY=0x...
+export REPUTATION_REGISTRY=0x...   # the IAgentReputation registry; fixed at deployment, must have code on the chain
 export RPC_URL=https://mainnet.base.org
 
 # Dry run. Mines the salt, prints the address, sends nothing.

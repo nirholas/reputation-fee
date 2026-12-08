@@ -8,6 +8,7 @@ import {HookMiner} from "@uniswap/v4-periphery/test/shared/HookMiner.sol";
 
 import {Chains} from "src/libraries/Chains.sol";
 import {IHookMetadata} from "src/interfaces/IHookMetadata.sol";
+import {IAgentReputation} from "src/interfaces/IAgentReputation.sol";
 import {ReputationFeeHook} from "src/hooks/ReputationFeeHook.sol";
 
 /**
@@ -30,28 +31,31 @@ import {ReputationFeeHook} from "src/hooks/ReputationFeeHook.sol";
  * Salt mining is a view loop that never reaches the chain, but it does consume script gas; some chains need
  * `--gas-limit 30000000000` or it fails with `EvmError: OutOfGas` inside the miner.
  *
- * Requires `PRIVATE_KEY` in the environment (or `--account` / `--ledger`). Re-running is safe: a hook already
+ * Requires `REPUTATION_REGISTRY` (the address of the `IAgentReputation` registry the hook prices against) and
+ * `PRIVATE_KEY` in the environment (or `--account` / `--ledger`). Re-running is safe: a hook already
  * deployed at its mined address is reported and skipped rather than redeployed.
  */
 contract DeployReputationFee is Script {
     uint160 internal constant FLAGS = uint160(Hooks.AFTER_INITIALIZE_FLAG | Hooks.BEFORE_SWAP_FLAG);
 
-    /// @notice Set before deploying: this is part of what the pool is, and it cannot change afterwards.
-    address public _registry;
-
-
     function run() external {
         IPoolManager manager = Chains.poolManager(block.chainid);
         require(address(manager) != address(0), "no Uniswap v4 PoolManager known for this chain");
 
+        // The registry is part of what the pool is and cannot change after deployment, so it is a required input
+        // rather than a default: `envAddress` reverts with a clear message when `REPUTATION_REGISTRY` is unset.
+        IAgentReputation registry = IAgentReputation(vm.envAddress("REPUTATION_REGISTRY"));
+        require(address(registry).code.length > 0, "REPUTATION_REGISTRY has no code on this chain");
+
         bytes memory creationCode = type(ReputationFeeHook).creationCode;
-        bytes memory constructorArgs = abi.encode(manager, _registry);
+        bytes memory constructorArgs = abi.encode(manager, registry);
 
         (address predicted, bytes32 salt) =
             HookMiner.find(Chains.CREATE2_DEPLOYER, FLAGS, creationCode, constructorArgs);
 
         console2.log("chain          ", block.chainid);
         console2.log("PoolManager    ", address(manager));
+        console2.log("Registry       ", address(registry));
         console2.log("ReputationFee ", predicted);
 
         if (predicted.code.length > 0) {
@@ -60,7 +64,7 @@ contract DeployReputationFee is Script {
         }
 
         vm.startBroadcast();
-        ReputationFeeHook hook = new ReputationFeeHook{salt: salt}(manager, _registry);
+        ReputationFeeHook hook = new ReputationFeeHook{salt: salt}(manager, registry);
         vm.stopBroadcast();
 
         require(address(hook) == predicted, "mined address did not match the deployment");
