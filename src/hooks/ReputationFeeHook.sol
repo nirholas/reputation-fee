@@ -34,9 +34,10 @@ import {FeeMath} from "../libraries/FeeMath.sol";
  * nothing for a router to support. Flow through an unregistered router is simply unknown and pays `maxFee`, which is
  * the correct default: an unidentified counterparty is priced as the worst one.
  *
- * Spoofing is not possible because the mapping runs from router to agent and only the agent can write its own entry.
- * Registering a router somebody else also uses means paying for their flow with your reputation, which is a mistake
- * you can only make about yourself.
+ * Nobody can register a router as somebody else, because an entry always names the address that sent the registering
+ * transaction. An entry is not protected once it exists, though: `register` does not check who holds a router, so any
+ * address can take one over, and flow through it is then priced at the new holder's score until the original agent
+ * registers it again. Registering a router somebody else also uses means paying for their flow with your reputation.
  *
  * The registry is fixed at deployment and the fee bounds are fixed before the pool exists. There is no admin and no
  * way to re-point the pool at a friendlier scorer once liquidity has arrived.
@@ -44,7 +45,7 @@ import {FeeMath} from "../libraries/FeeMath.sol";
  * @custom:slug reputation-fee
  * @custom:family Agent-native
  * @custom:prior-art Identity-gated hooks are common (KYC, Civic, VioletID, World ID, PureFi) and they gate: pass or be refused. Loyalty and fidelity hooks discount by volume or tenure, which is a proxy for behaviour rather than a judgement of it. Pricing continuously off an external reputation score, and resolving the trader through a registered router so no signature or hookData is needed, is the contribution here.
- * @custom:limitation The pool trusts the registry absolutely: a registry that can be bought is a fee schedule that can be bought, and nothing here detects that. Registration is also per router, so an agent that trades through a router it has not registered pays the unknown rate until it registers, and an agent using a shared public router either cannot register it or is subsidising everyone else who uses it.
+ * @custom:limitation The pool trusts the registry absolutely: a registry that can be bought is a fee schedule that can be bought, and nothing here detects that. Registration is also per router, so an agent that trades through a router it has not registered pays the unknown rate until it registers, and an agent using a shared public router either cannot register it or is subsidising everyone else who uses it. Registering a router is not locked to its first claimant: any address can overwrite the entry for any router, so a shared router can be taken over, and an agent has to register again to get it back.
  * @custom:chains base,arbitrum,unichain,robinhood,ethereum,optimism,polygon,bnb
  */
 contract ReputationFeeHook is ForgeFeeHook, PoolConfigurable {
@@ -87,9 +88,10 @@ contract ReputationFeeHook is ForgeFeeHook, PoolConfigurable {
 
     /**
      * @notice Claim `router` as the caller's, so swaps arriving through it are priced against the caller's score.
-     * @dev Callable repeatedly and by anyone, for any router, because claiming a router only ever attaches the
-     * caller's own reputation to flow arriving through it. The worst somebody can do by claiming a router they do not
-     * control is pay for other people's swaps with their own good name.
+     * @dev Callable repeatedly and by anyone, for any router, and it overwrites whoever held the router before: the
+     * hook cannot tell who controls a router, so there is nothing to check the claim against. The caller can only ever
+     * attach its own reputation, but that also means anyone can displace the agent a router is attached to, and that
+     * agent has to call this again to take it back.
      */
     function register(address router) external {
         agentOf[router] = msg.sender;
