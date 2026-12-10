@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ReputationFee: Charges a counterparty according to how it has behaved, using an on-chain reputation registry, with no signature to present and nothing for a router to forward</title>
-<meta name="description" content="Charges a counterparty according to how it has behaved, using an on-chain reputation registry, with no signature to present and nothing for a router to forward.">
+<title>ReputationFee: a Uniswap v4 hook that prices swaps by agent reputation</title>
+<meta name="description" content="A Uniswap v4 hook that sets each swap's LP fee from the reputation score of the agent registered behind the router that sent it. The registry is fixed at deployment, the fee goes to liquidity providers, no owner. Unaudited.">
 <link rel="canonical" href="https://reputation-fee.pages.dev/">
 <meta name="robots" content="index, follow, max-image-preview:large">
 <meta name="theme-color" content="#07080b">
@@ -12,20 +12,20 @@
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="ReputationFee">
 <meta property="og:title" content="ReputationFee">
-<meta property="og:description" content="Charges a counterparty according to how it has behaved, using an on-chain reputation registry, with no signature to present and nothing for a router to forward.">
+<meta property="og:description" content="A Uniswap v4 hook that sets each swap's LP fee from the reputation score of the agent registered behind the router that sent it. The registry is fixed at deployment, the fee goes to liquidity providers, no owner. Unaudited.">
 <meta property="og:url" content="https://reputation-fee.pages.dev/">
 <meta property="og:image" content="https://reputation-fee.pages.dev/og.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="ReputationFee">
-<meta name="twitter:description" content="Charges a counterparty according to how it has behaved, using an on-chain reputation registry, with no signature to present and nothing for a router to forward.">
+<meta name="twitter:description" content="A Uniswap v4 hook that sets each swap's LP fee from the reputation score of the agent registered behind the router that sent it. The registry is fixed at deployment, the fee goes to liquidity providers, no owner. Unaudited.">
 <meta name="twitter:image" content="https://reputation-fee.pages.dev/og.png">
 
 <link rel="stylesheet" href="/assets/site.css">
 <link rel="alternate" type="text/plain" title="For language models" href="/llms.txt">
 <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js"}}</script>
-<script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareSourceCode","name":"ReputationFee","description":"Charges a counterparty according to how it has behaved, using an on-chain reputation registry, with no signature to present and nothing for a router to forward.","url":"https://reputation-fee.pages.dev","codeRepository":"https://github.com/nirholas/reputation-fee","programmingLanguage":"Solidity","runtimePlatform":"Ethereum Virtual Machine","license":"https://www.apache.org/licenses/LICENSE-2.0","keywords":"agent, reputation, dynamic-fee, erc8004, no-admin","isPartOf":{"@type":"WebSite","name":"HookForge","url":"https://hookforge.pages.dev"}}</script>
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareSourceCode","name":"ReputationFee","description":"A Uniswap v4 hook that sets each swap's LP fee from the reputation score of the agent registered behind the router that sent it. The registry is fixed at deployment, the fee goes to liquidity providers, no owner. Unaudited.","url":"https://reputation-fee.pages.dev","codeRepository":"https://github.com/nirholas/reputation-fee","programmingLanguage":"Solidity","runtimePlatform":"Ethereum Virtual Machine","license":"https://www.apache.org/licenses/LICENSE-2.0","keywords":"agent, reputation, dynamic-fee, erc8004, no-admin","isPartOf":{"@type":"WebSite","name":"HookForge","url":"https://hookforge.pages.dev"}}</script>
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
@@ -72,41 +72,53 @@
 
   <section class="shell">
     <h2 id="how">How it works</h2>
-      <p>Pools price everyone identically because they cannot tell anyone apart, and the cost of that falls on the people who are cheapest to trade with. A venue that could distinguish its flow would quote the retail order and the arbitrageur differently, which is what every venue that can identify its counterparties actually does. The obstacle in v4 is that a hook does not see the trader.</p>
-      <p>`beforeSwap` receives the router, not the person who called it, so any scheme keyed on the trader's address needs the trader to sign something and the router to forward it, which means most routers cannot trade the pool at all. This takes the other route. register(myRouter); Thereafter the hook resolves `sender` to that agent with one storage read, asks the registry for its score, and prices the swap between `maxFee` at a score of zero and `minFee` at a perfect score.</p>
-      <p>No signature, no `hookData`, nothing for a router to support. Flow through an unregistered router is simply unknown and pays `maxFee`, which is the correct default: an unidentified counterparty is priced as the worst one. Spoofing is not possible because the mapping runs from router to agent and only the agent can write its own entry.</p>
-      <p>Registering a router somebody else also uses means paying for their flow with your reputation, which is a mistake you can only make about yourself. The registry is fixed at deployment and the fee bounds are fixed before the pool exists. There is no admin and no way to re-point the pool at a friendlier scorer once liquidity has arrived.</p>
+      <p>Pools price everyone identically because they cannot tell anyone apart, and the people who are cheapest to trade with pay for that. A venue that could tell its flow apart would quote a retail order and an arbitrageur differently. The obstacle in v4 is that a hook does not see the trader: <code>beforeSwap</code> receives the router that called the <code>PoolManager</code>, not the person behind it, so a scheme keyed on the trader needs a signature that the router would have to forward.</p>
+      <p>This hook keys on the router instead. An agent registers the router it trades through, once, from its own address (<code>hook.register(myRouter)</code>). From then on <code>beforeSwap</code> resolves <code>sender</code> to that agent with one storage read, asks the registry for the agent's score, and returns a fee between <code>maxFee</code> at a score of zero and <code>minFee</code> at a perfect score. There is no signature and no <code>hookData</code>, so any router works.</p>
+      <p>The fee is linear in the score: <code>maxFee - floor((maxFee - minFee) * score / scale)</code>, where <code>scale</code> is what the registry reports as a perfect score. A score at or above <code>scale</code> pays <code>minFee</code>. A router nobody has registered pays <code>maxFee</code>, and so does an agent whose score is zero. The score is read on every swap, and the fee is an LP fee, so it goes to liquidity providers and the hook holds no funds.</p>
+      <p>The registry (any contract with <code>scoreOf(address)</code> and <code>scoreScale()</code>) is fixed in the constructor, and each pool's fee bounds are fixed before the pool is initialized. There is no owner and no way to re-point a pool at a different scorer.</p>
 
     <div class="callout callout--prior"><h3>Prior art</h3><p>Identity-gated hooks are common (KYC, Civic, VioletID, World ID, PureFi) and they gate: pass or be refused. Loyalty and fidelity hooks discount by volume or tenure, which is a proxy for behaviour rather than a judgement of it. Pricing continuously off an external reputation score, and resolving the trader through a registered router so no signature or hookData is needed, is the contribution here.</p></div>
-    <div class="callout callout--warn"><h3>Where it does not help</h3><p>The pool trusts the registry absolutely: a registry that can be bought is a fee schedule that can be bought, and nothing here detects that. Registration is also per router, so an agent that trades through a router it has not registered pays the unknown rate until it registers, and an agent using a shared public router either cannot register it or is subsidising everyone else who uses it.</p></div>
+    <div class="callout callout--warn"><h3>Where it does not help</h3><p>The pool trusts the registry absolutely: a registry that can be bought is a fee schedule that can be bought, and nothing here detects that. Registration is also per router, so an agent that trades through a router it has not registered pays the unknown rate until it registers, and an agent using a shared public router either cannot register it or is subsidising everyone else who uses it. Registering is also open: any address can overwrite the entry for any router, and flow through it is then priced at the new holder's score until the original agent registers it again.</p></div>
 
     <h2 id="using">Using it</h2>
     <p>
-      Uniswap v4 removed <code>hookData</code> from <code>initialize</code>, so per-pool parameters arrive out of band.
-      Fix them for a pool key whose pool does not exist yet, then initialize. Nobody can change them afterwards,
-      including you.
+      The registry is a constructor argument. Fee bounds arrive out of band, because Uniswap v4 removed
+      <code>hookData</code> from <code>initialize</code>: fix them for a pool key whose pool does not exist yet, then
+      initialize.
     </p>
-    <pre><code>hook.configure(
-    key,
-    ReputationFeeHook.Config({
-        minFee: /* uint24 */ 0,
-        maxFee: /* uint24 */ 0
-    })
-);
+    <pre><code>ReputationFeeHook hook = new ReputationFeeHook{salt: salt}(poolManager, registry);
 
-poolManager.initialize(key, startingSqrtPriceX96);</code></pre>
-    <p>The pool's <code>fee</code> field must be <code>LPFeeLibrary.DYNAMIC_FEE_FLAG</code>. The hook rejects a pool initialized without it, which is the most common integration failure.</p>
+PoolKey memory key = PoolKey({
+    currency0: currencyA, currency1: currencyB,
+    fee: LPFeeLibrary.DYNAMIC_FEE_FLAG, tickSpacing: 60, hooks: IHooks(address(hook))
+});
+
+// 0.01% for a perfect score, 1.00% for a score of zero or an unknown router.
+hook.configure(key, ReputationFeeHook.Config({minFee: 100, maxFee: 10_000}));
+poolManager.initialize(key, startingSqrtPriceX96);
+
+// Later, from the agent's own address: attach its reputation to the router it trades through.
+hook.register(address(myRouter));
+
+(uint24 fee, address agent, uint256 score) = hook.feeFor(key.toId(), address(myRouter));</code></pre>
+    <p>
+      The pool's <code>fee</code> field must be <code>LPFeeLibrary.DYNAMIC_FEE_FLAG</code>. The hook rejects a pool
+      initialized without it (<code>NotDynamicFee()</code>). Before adding liquidity, read
+      <code>hook.configOf(poolId)</code> and check the bounds are yours.
+    </p>
 
     <h3>Parameters</h3>
     <table>
-        <thead><tr><th>Parameter</th><th>Type</th><th>Units</th></tr></thead>
-        <tbody><tr><td><code>minFee</code></td><td><code>uint24</code></td><td>hundredths of a bip (<code>3000</code> = 0.30%)</td></tr>
-          <tr><td><code>maxFee</code></td><td><code>uint24</code></td><td>hundredths of a bip (<code>3000</code> = 0.30%)</td></tr></tbody>
-      </table>
+      <thead><tr><th>Parameter</th><th>Type</th><th>Units</th><th>Limits</th></tr></thead>
+      <tbody>
+        <tr><td><code>registry</code> (constructor)</td><td><code>IAgentReputation</code></td><td>Contract address</td><td>Its <code>scoreScale()</code> must be non-zero, else <code>InvalidRegistry()</code></td></tr>
+        <tr><td><code>minFee</code></td><td><code>uint24</code></td><td>hundredths of a bip (<code>3000</code> = 0.30%)</td><td>At most <code>maxFee</code> and at most 1,000,000 (100%)</td></tr>
+        <tr><td><code>maxFee</code></td><td><code>uint24</code></td><td>hundredths of a bip (<code>3000</code> = 0.30%)</td><td>At least <code>minFee</code> (<code>MaxBelowMin()</code>), at most 1,000,000, and non-zero: <code>maxFee</code> 0 reads as never configured and cannot be initialized</td></tr>
+      </tbody>
+    </table>
 
     <h3>From TypeScript</h3>
-    <pre><code>npm i @hookforge/sdk
-
+    <pre><code>// @hookforge/sdk is not on npm yet: build it from a clone of the HookForge repository
 import {getHook, hookAddress, poolKeyFor} from "@hookforge/sdk";
 
 const hook = getHook("reputation-fee");
@@ -159,8 +171,8 @@ forge script script/Deploy.s.sol --rpc-url $RPC_URL --broadcast --verify</code><
     <div class="callout callout--warn">
       <h3>Status</h3>
       <p>
-        <strong>Unaudited.</strong> Built to an audited shape, on OpenZeppelin's audited hook bases, and tested against
-        a real <code>PoolManager</code>. No third party has reviewed it. Read "where it does not help" above before
+        <strong>Unaudited.</strong> It extends OpenZeppelin's <code>BaseOverrideFee</code> hook base and is tested against
+        a real <code>PoolManager</code> (25 Foundry tests). No third party has reviewed it. Read "where it does not help" above before
         putting money behind it. Not affiliated with Uniswap Labs.
       </p>
     </div>
@@ -169,33 +181,14 @@ forge script script/Deploy.s.sol --rpc-url $RPC_URL --broadcast --verify</code><
   <section class="shell">
     <h2 id="try">Try it</h2>
     <p>
-      This is the hook running, not a picture of it. Connect a wallet on a chain it is deployed to, or bring the whole
-      stack up locally in one command and use it with no funds and no wallet risk at all.
+      The panel below reads and swaps against a deployed copy of the hook through your wallet. This repository records
+      no deployments (<code>hook.json</code> lists none), so there is nothing for it to connect to yet.
     </p>
     <div class="demo" data-demo="reputation-fee">
       <div class="panel panel--empty">
         <p>Loading the demo… if this does not change, JavaScript is blocked and the demo cannot run.</p>
       </div>
     </div>
-    <details class="raw">
-      <summary>Run the whole thing locally</summary>
-      <pre><code>git clone --recurse-submodules https://github.com/nirholas/reputation-fee
-cd reputation-fee
-
-anvil &amp;
-forge script script/DeployLocal.s.sol --rpc-url http://127.0.0.1:8545 --broadcast \
-  --private-key 0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80
-
-node web/build.mjs &amp;&amp; npx serve web/dist</code></pre>
-      <p class="muted">
-        The deploy script writes <code>web/local.json</code> itself and the build merges it, so the page points at the
-        chain you just created without you editing anything. Point a wallet at
-        <code>http://127.0.0.1:8545</code> and every button on this page works.
-      </p>
-      <p class="muted">
-        Anvil's first account is pre-funded and its key is public by design. Never use it anywhere real.
-      </p>
-    </details>
   </section>
   <script type="application/json" id="deployments">{"chains":{},"errors":[{"type":"error","name":"FeeTooLarge","inputs":[{"name":"fee","type":"uint24","internalType":"uint24"}]},{"type":"error","name":"HookNotImplemented","inputs":[]},{"type":"error","name":"InvalidPool","inputs":[]},{"type":"error","name":"InvalidRegistry","inputs":[]},{"type":"error","name":"MaxBelowMin","inputs":[]},{"type":"error","name":"NotDynamicFee","inputs":[]},{"type":"error","name":"NotPoolManager","inputs":[]},{"type":"error","name":"PoolAlreadyInitialized","inputs":[]},{"type":"error","name":"PoolNotConfigured","inputs":[]}],"demo":{"panel":"guard","title":"Priced by who you are, without a signature","lede":"An agent registers the router it trades through, once. After that the pool prices its flow from an on-chain reputation score, with nothing for a router to forward.","calls":[{"name":"feeFor","inputs":["bytes32","address"],"args":["poolId","0x0000000000000000000000000000000000000000"],"outputs":["uint24","address","uint256"],"reads":[{"index":0,"label":"Fee for an unregistered router","format":"pips"}]}],"tryLabel":"Swap as an unknown counterparty","tryOtherLabel":"Swap the other way"}}</script>
   <script type="module" src="/assets/demo.js"></script>
