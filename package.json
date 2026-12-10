@@ -2,7 +2,7 @@
   "name": "reputation-fee",
   "version": "1.0.0",
   "private": true,
-  "description": "Charges a counterparty according to how it has behaved, using an on-chain reputation registry, with no signature to present and nothing for a router to forward.",
+  "description": "ReputationFee is a Uniswap v4 hook that prices each swap from the reputation score of the agent registered behind the router that sent it: maxFee at score zero, minFee at a perfect score, read from a registry fixed at deployment. The fee goes to liquidity providers. No owner. Unaudited.",
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
@@ -12,15 +12,16 @@
   "keywords": [
     "uniswap",
     "uniswap-v4",
+    "uniswap-v4-hooks",
     "uniswap-hooks",
-    "defi",
     "amm",
-    "solidity",
-    "agent",
-    "reputation",
     "dynamic-fee",
-    "erc8004",
-    "no-admin"
+    "reputation",
+    "agent",
+    "liquidity-provider",
+    "solidity",
+    "foundry",
+    "defi"
   ],
   "scripts": {
     "build": "node web/build.mjs",

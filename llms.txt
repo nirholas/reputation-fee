@@ -1,12 +1,13 @@
 # reputation-fee
 
-> Charges a counterparty according to how it has behaved, using an on-chain reputation registry, with no signature to present and nothing for a router to forward.
+> ReputationFee is a Uniswap v4 hook that prices each swap from the reputation score of the agent registered behind the router that sent it: maxFee at score zero, minFee at a perfect score, read from a registry fixed at deployment. The fee goes to liquidity providers. No owner. Unaudited.
 
 reputation-fee is an open-source repository by nirholas, part of the three.ws ecosystem.
 
 ## Docs
 
 - [README](https://github.com/nirholas/reputation-fee/blob/HEAD/README.md): install, usage and reference
+- [FAQ](https://github.com/nirholas/reputation-fee/blob/HEAD/README.md#faq)
 - [How it works](https://github.com/nirholas/reputation-fee/blob/HEAD/README.md#how-it-works)
 - [Prior art](https://github.com/nirholas/reputation-fee/blob/HEAD/README.md#prior-art)
 - [Where it does not help](https://github.com/nirholas/reputation-fee/blob/HEAD/README.md#where-it-does-not-help)

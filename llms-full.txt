@@ -1,27 +1,37 @@
 # reputation-fee
 
-> Charges a counterparty according to how it has behaved, using an on-chain reputation registry, with no signature to present and nothing for a router to forward.
+> ReputationFee is a Uniswap v4 hook that prices each swap from the reputation score of the agent registered behind the router that sent it: maxFee at score zero, minFee at a perfect score, read from a registry fixed at deployment. The fee goes to liquidity providers. No owner. Unaudited.
 
 # ReputationFee
 
-**Charges a counterparty according to how it has behaved, using an on-chain reputation registry, with no signature to present and nothing for a router to forward.**
-
-A production Uniswap v4 hook. It prices every swap by overriding the pool's LP fee, so the value it captures is paid to in-range liquidity and never to the hook. No owner, no pause switch, no upgrade path.
+ReputationFee is a Uniswap v4 hook that gives each swap a dynamic LP fee set by the reputation score of the agent registered behind the router that sent it: `maxFee` at a score of zero, `minFee` at a perfect score, so a counterparty with a good record pays less and an unknown one pays the most. The score comes from a registry fixed at deployment, the fee goes to liquidity providers, and the hook has no owner. Unaudited.
 
 - **Site:** https://reputation-fee.pages.dev
 - **Catalogue:** https://hookforge.pages.dev
 - **Contract:** [`src/hooks/ReputationFeeHook.sol`](src/hooks/ReputationFeeHook.sol)
 - **Licence:** Apache-2.0
 
+## What it does
+
+| | |
+| --- | --- |
+| Pricing | A dynamic LP fee per swap: `maxFee - floor((maxFee - minFee) * score / scale)`. A score at or above `scale` pays `minFee`. |
+| Who is priced | The router that called the `PoolManager`, resolved to the agent that registered it. An unregistered router pays `maxFee`. |
+| Callbacks | `afterInitialize`, `beforeSwap` (2 of 14). Mask `0x1080`. |
+| Fee type | Dynamic. The pool key's `fee` must be `LPFeeLibrary.DYNAMIC_FEE_FLAG`, and the hook overrides it on every swap. |
+| Where the funds sit | Nowhere in the hook. The fee is an LP fee, paid to in-range liquidity, and the hook never takes custody of a swapper's tokens. |
+| Pools served | Any number. The fee bounds are set per pool key before it is initialized, the router table and the registry are shared. |
+| Admin | None. No owner, pause, upgrade path or way to change the registry. Anyone can register a router, see below. |
+
 ## How it works
 
-Pools price everyone identically because they cannot tell anyone apart, and the cost of that falls on the people who are cheapest to trade with. A venue that could distinguish its flow would quote the retail order and the arbitrageur differently, which is what every venue that can identify its counterparties actually does. The obstacle in v4 is that a hook does not see the trader.
+Pools price everyone identically because they cannot tell anyone apart, and the people who are cheapest to trade with pay for that. A venue that could tell its flow apart would quote a retail order and an arbitrageur differently. The obstacle in v4 is that a hook does not see the trader: `beforeSwap` receives the router that called the `PoolManager`, not the person behind it, so a scheme keyed on the trader needs a signature that the router would have to forward.
 
-`beforeSwap` receives the router, not the person who called it, so any scheme keyed on the trader's address needs the trader to sign something and the router to forward it, which means most routers cannot trade the pool at all. This takes the other route. register(myRouter); Thereafter the hook resolves `sender` to that agent with one storage read, asks the registry for its score, and prices the swap between `maxFee` at a score of zero and `minFee` at a perfect score.
+This hook keys on the router instead. An agent registers the router it trades through, once, from its own address (`hook.register(myRouter)`). From then on `beforeSwap` resolves `sender` to that agent with one storage read, asks the registry for the agent's score, and returns a fee between `maxFee` at a score of zero and `minFee` at a perfect score. There is no signature and no `hookData`, so any router works.
 
-No signature, no `hookData`, nothing for a router to support. Flow through an unregistered router is simply unknown and pays `maxFee`, which is the correct default: an unidentified counterparty is priced as the worst one. Spoofing is not possible because the mapping runs from router to agent and only the agent can write its own entry.
+The fee is linear in the score: `maxFee - floor((maxFee - minFee) * score / scale)`, where `scale` is what the registry reports as a perfect score. The discount rounds down, so the fee rounds up. A score at or above `scale` pays `minFee`. A router nobody has registered is unknown and pays `maxFee`, and so does an agent whose score is zero. The score is read from the registry on every swap and nothing is cached. Each swap emits `ReputationPriced(poolId, agent, score, fee)`.
 
-Registering a router somebody else also uses means paying for their flow with your reputation, which is a mistake you can only make about yourself. The registry is fixed at deployment and the fee bounds are fixed before the pool exists. There is no admin and no way to re-point the pool at a friendlier scorer once liquidity has arrived.
+The registry is an `IAgentReputation` contract with two view functions, `scoreOf(address)` and `scoreScale()`. It is fixed in the hook's constructor, which refuses one whose scale is zero (`InvalidRegistry()`). The fee bounds are fixed per pool, before the pool exists. Neither can be changed afterwards, so a pool cannot be re-pointed at a friendlier scorer once liquidity has arrived.
 
 ## Prior art
 
@@ -29,32 +39,55 @@ Identity-gated hooks are common (KYC, Civic, VioletID, World ID, PureFi) and the
 
 ## Where it does not help
 
-The pool trusts the registry absolutely: a registry that can be bought is a fee schedule that can be bought, and nothing here detects that. Registration is also per router, so an agent that trades through a router it has not registered pays the unknown rate until it registers, and an agent using a shared public router either cannot register it or is subsidising everyone else who uses it.
+The pool trusts the registry absolutely: a registry that can be bought is a fee schedule that can be bought, and nothing here detects that. The score is also the only input. Nothing about the swap itself (size, direction, price impact) changes the fee.
+
+Registration is per router and open. An agent that trades through a router it has not registered pays the unknown rate until it registers. An agent using a shared public router either cannot register it or is subsidising everyone else who uses it, because the discount follows the router, not the person. And `register` does not check who holds a router: any address can overwrite the entry for any router, and flow through it is then priced at the new holder's score until the original agent registers it again. The hook cannot tell who controls a router, so there is nothing on-chain to check the claim against.
 
 ## Using it
 
-Uniswap v4 removed `hookData` from `initialize`, so per-pool parameters arrive out of band. Fix them for a pool key whose pool does not exist yet, then initialize. Nobody can change them afterwards, including you.
+The registry is a constructor argument. Fee bounds arrive out of band, because Uniswap v4 removed `hookData` from `initialize`: fix them for a pool key whose pool does not exist yet, then initialize.
 
 ```solidity
-hook.configure(
-    key,
-    ReputationFeeHook.Config({
-        minFee: /* uint24 */ 0,
-        maxFee: /* uint24 */ 0
-    })
-);
+ReputationFeeHook hook = new ReputationFeeHook{salt: salt}(poolManager, registry);
 
+PoolKey memory key = PoolKey({
+    currency0: currencyA,          // must sort below currency1
+    currency1: currencyB,
+    fee: LPFeeLibrary.DYNAMIC_FEE_FLAG,
+    tickSpacing: 60,
+    hooks: IHooks(address(hook))
+});
+
+// 0.01% for a perfect score, 1.00% for a score of zero or an unknown router (units are hundredths of a bip).
+hook.configure(key, ReputationFeeHook.Config({minFee: 100, maxFee: 10_000}));
 poolManager.initialize(key, startingSqrtPriceX96);
+
+// Later, from the agent's own address: attach its reputation to the router it trades through.
+hook.register(address(myRouter));
+
+// What a swap through a router would pay right now.
+(uint24 fee, address agent, uint256 score) = hook.feeFor(key.toId(), address(myRouter));
 ```
 
-The pool's `fee` field must be `LPFeeLibrary.DYNAMIC_FEE_FLAG`. The hook rejects a pool initialized without it.
+On a live chain the hook address must carry the flag bits, so `script/Deploy.s.sol` mines a CREATE2 salt (see Deploy below). Before adding liquidity, read `hook.configOf(key.toId())` and check the bounds are the ones you configured (see "What it does not do").
 
 ### Parameters
 
-| Parameter | Type | Units |
-| --- | --- | --- |
-| `minFee` | `uint24` | hundredths of a bip (`3000` = 0.30%) |
-| `maxFee` | `uint24` | hundredths of a bip (`3000` = 0.30%) |
+| Parameter | Type | Units | Limits |
+| --- | --- | --- | --- |
+| `registry` (constructor) | `IAgentReputation` | Contract address | Its `scoreScale()` must be non-zero, else `InvalidRegistry()`. |
+| `minFee` | `uint24` | hundredths of a bip (`3000` = 0.30%) | At most `maxFee` and at most `1_000_000` (100%). |
+| `maxFee` | `uint24` | hundredths of a bip (`3000` = 0.30%) | At least `minFee` (`MaxBelowMin()`), at most `1_000_000` (`FeeTooLarge`), and non-zero: a pool configured with `maxFee` 0 is read as never configured and cannot be initialized (`PoolNotConfigured()`). |
+
+## What it does not do
+
+- It does not identify the trader. It sees the router that called the `PoolManager`, so everyone using a registered router gets that router's agent's price.
+- It does not protect a registration. Any address can call `register(router)` for any router and replace the agent behind it; only the agent currently attached can `deregister` it. An agent that wants to keep a router has to watch `RouterRegistered` and register again.
+- It does not lock a pool's fee bounds until the pool exists. `configure` is open to anyone for a key that has no pool yet, and the last call before `initialize` wins, so read `configOf` after the pool is initialized and before you add liquidity. After initialization the bounds are final.
+- It does not catch a registry that reverts. A registered router's swaps revert while the registry's `scoreOf` does, and unregistered routers keep trading at `maxFee`.
+- It does not take a fee for itself or hold swapper funds: the fee is an LP fee.
+- It does not work on a static-fee pool, and it does not touch liquidity operations (only `afterInitialize` and `beforeSwap` are claimed).
+- It does not ship a registry. The repository has the interface and a self-attested test double, nothing to deploy against.
 
 ## What it reverts with
 
@@ -98,7 +131,7 @@ forge build
 forge test
 ```
 
-Foundry 1.7 or newer, Solidity 0.8.26, EVM version `cancun` (Uniswap v4 requires transient storage).
+Foundry (the tests here run on 1.10.1), Solidity 0.8.26, EVM version `cancun` (Uniswap v4 requires transient storage).
 
 ## Deploy
 
@@ -110,14 +143,46 @@ forge script script/Deploy.s.sol --rpc-url $RPC_URL
 forge script script/Deploy.s.sol --rpc-url $RPC_URL --broadcast --verify
 ```
 
-Needs `PRIVATE_KEY` in the environment and a funded deployer on the target chain. See [`docs/deploying.md`](docs/deploying.md).
+Needs `REPUTATION_REGISTRY` (the `IAgentReputation` registry the hook prices against, fixed at deployment, with code on the target chain), `PRIVATE_KEY` in the environment (copy `.env.example`) and a funded deployer on the target chain. See [`docs/deploying.md`](docs/deploying.md).
 
 ## Status
 
-**Unaudited.** Built to an audited shape, on OpenZeppelin's audited hook bases, and tested against a real `PoolManager`. No third party has reviewed it. Read "where it does not help" above before putting money behind it.
+**Unaudited.** It extends OpenZeppelin's `BaseOverrideFee` hook base and is tested against a real `PoolManager` (25 Foundry tests, one of them fuzzed). No third party has reviewed it. Read "where it does not help" above before putting money behind it. Not affiliated with Uniswap Labs.
 
-Not affiliated with Uniswap Labs.
+## FAQ
 
-## Star History
+### What is ReputationFee?
 
-[![Star History Chart](https://api.star-history.com/svg?repos=nirholas/reputation-fee&type=Date)](https://www.star-history.com/#nirholas/reputation-fee&Date)
+A Uniswap v4 hook that sets each swap's LP fee from an on-chain reputation score. An agent registers the router it trades through, the hook looks up that agent's score in a registry, and the swap pays somewhere between `maxFee` (score zero or unknown) and `minFee` (perfect score).
+
+### How can a hook price a trader it cannot see?
+
+It prices the router instead. `beforeSwap` receives the contract that called the `PoolManager`, so the agent registers that contract once with `register(router)`, sent from its own address. After that the hook maps router to agent with one storage read. No signature and no `hookData` is needed, so any router can trade the pool.
+
+### How is the fee computed from a score?
+
+`maxFee - floor((maxFee - minFee) * score / scale)`, where `scale` is the registry's `scoreScale()`. With `minFee` 100, `maxFee` 10000 and a scale of 10000, a score of 5000 pays 5050 (0.505%), a perfect score pays 100 and a score of 3333 pays 6701. A score above the scale pays `minFee`. `feeFor(poolId, router)` returns the fee, the agent and the score for any router.
+
+### What do I have to do to get the discount?
+
+Send `register(router)` from the address the registry scores, for the router your swaps arrive through. Registration is per router and covers every pool using this hook. `deregister(router)` removes it, and works only while you are the agent attached to that router.
+
+### Can someone else take over my router?
+
+Yes. `register` does not check who holds a router, so any address can call it for any router and replace the agent behind it. Flow through that router is then priced at the new holder's score until you register again. The hook cannot tell who controls a router, and a test (`test_anyoneCanOverwriteARegisteredRouter`) pins this behaviour. Watch the `RouterRegistered` event for your router and register again if it changes.
+
+### What registry does it use?
+
+Any contract with `scoreOf(address) returns (uint256)` and `scoreScale() returns (uint256)`. `scoreOf` should return zero for an unknown agent rather than revert, because the hook does not catch a revert. The registry is passed to the constructor and cannot be changed. This repository ships the interface and a self-attested double for tests, where anyone sets their own score, so a real deployment needs a real registry.
+
+### What happens to a swap through an unregistered router?
+
+It trades at `maxFee`, the same as an agent with a score of zero. The registry is not called for it.
+
+### Who receives the fee, and does the hook hold funds?
+
+The fee is applied as the swap's LP fee override, so it is paid to the pool's in-range liquidity providers. The hook takes no fee and never holds tokens; a test swaps both ways and checks its balances stay zero.
+
+### Is it audited, deployed, and how do I deploy it?
+
+It is unaudited and nothing here is a deployment: `hook.json` lists no deployed addresses. Set `REPUTATION_REGISTRY` (an existing registry with code on the target chain) and `PRIVATE_KEY`, then run `forge script script/Deploy.s.sol --rpc-url $RPC_URL` for a dry run and add `--broadcast --verify` to send it. The script finds the `PoolManager` from the chain id (`src/libraries/Chains.sol`), mines the CREATE2 salt, and `test/DeployScript.t.sol` runs it end to end against a registry.
